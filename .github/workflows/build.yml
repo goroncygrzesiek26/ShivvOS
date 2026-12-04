@@ -101,7 +101,7 @@ jobs:
           chmod +x tools/host/secilc-3.11
           rm -rf /tmp/selinux-src
           ldd tools/host/secilc-3.11
-          tools/host/secilc-3.11 --version
+          tools/host/secilc-3.11 -h | head -n 5 || true
 
       - name: Apply port_config overrides
         env:
