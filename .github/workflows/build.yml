@@ -1,0 +1,245 @@
+name: Build Port ROM
+
+on:
+  workflow_dispatch:
+    inputs:
+      baserom_url:
+        description: "Direct download URL for Base ROM (.zip)"
+        required: true
+        type: string
+      portrom_url:
+        description: "Direct download URL for Port ROM (.zip)"
+        required: true
+        type: string
+      portrom2_url:
+        description: "Optional second Port ROM URL (mixed port)"
+        required: false
+        default: ""
+        type: string
+      pack_method:
+        description: "Output package method"
+        required: true
+        default: "stock"
+        type: choice
+        options:
+          - stock
+          - super
+      repack_with_ext4:
+        description: "Repack partitions as EXT4 instead of EROFS"
+        required: false
+        default: false
+        type: boolean
+      remove_data_encryption:
+        description: "Remove /data encryption"
+        required: false
+        default: false
+        type: boolean
+      enable_ksu:
+        description: "Enable KernelSU support (opt-in)"
+        required: false
+        default: false
+        type: boolean
+      upload_target:
+        description: "Where to upload the built ROM"
+        required: true
+        default: "gofile"
+        type: choice
+        options:
+          - gofile
+          - artifacts
+          - both
+      artifact_retention_days:
+        description: "Artifact retention in days (1-90, used for artifacts/logs)"
+        required: false
+        default: "5"
+        type: string
+
+jobs:
+  build-rom:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+
+    steps:
+      - name: Free disk space on runner
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Show available disk space
+        run: df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install dependencies
+        run: |
+          sudo chmod +x setup.sh port.sh
+          sudo ./setup.sh
+          sudo apt-get install -y secilc dos2unix
+
+      - name: Apply port_config overrides
+        env:
+          PACK_METHOD: ${{ inputs.pack_method }}
+          REPACK_EXT4: ${{ inputs.repack_with_ext4 }}
+          REMOVE_ENC: ${{ inputs.remove_data_encryption }}
+          ENABLE_KSU: ${{ inputs.enable_ksu }}
+        run: |
+          set -euo pipefail
+          sed -i "s/^pack_method=.*/pack_method=${PACK_METHOD}/" bin/port_config
+          sed -i "s/^repack_with_ext4=.*/repack_with_ext4=${REPACK_EXT4}/" bin/port_config
+          sed -i "s/^remove_data_encryption=.*/remove_data_encryption=${REMOVE_ENC}/" bin/port_config
+          sed -i "s/^enable_ksu=.*/enable_ksu=${ENABLE_KSU}/" bin/port_config
+          echo "=== Active bin/port_config ==="
+          grep -vE '^[[:space:]]*(#|$)' bin/port_config
+
+      - name: Download ROMs
+        id: download_roms
+        env:
+          BASEROM_URL: ${{ inputs.baserom_url }}
+          PORTROM_URL: ${{ inputs.portrom_url }}
+          PORTROM2_URL: ${{ inputs.portrom2_url }}
+        run: |
+          set -euo pipefail
+          mkdir -p downloads
+
+          download_rom() {
+            local prefix="$1"
+            local url="$2"
+            local clean_url="${url%%\?*}"
+            clean_url="${clean_url%/download}"
+            local fname
+            fname="$(basename "${clean_url}")"
+            if [[ -z "${fname}" || "${fname}" == "." || "${fname}" == "/" || "${fname}" != *.zip ]]; then
+              fname="${prefix}.zip"
+            else
+              fname="${prefix}_${fname}"
+            fi
+            local out_path="${PWD}/downloads/${fname}"
+
+            echo "Downloading ${prefix} -> ${out_path}"
+            aria2c --max-download-limit=1024M --file-allocation=none \
+              -s10 -x10 -j10 --auto-file-renaming=false --allow-overwrite=true \
+              --user-agent="Wget/1.21.4" \
+              --dir="${PWD}/downloads" --out="${fname}" "${url}"
+
+            if ! unzip -l "${out_path}" >/dev/null 2>&1; then
+              echo "ERROR: ${out_path} is not a valid ZIP archive (URL may have returned an HTML page)." >&2
+              head -c 300 "${out_path}" | tr -cd '[:print:]\n' >&2 || true
+              exit 1
+            fi
+            ls -lh "${out_path}"
+            echo "${prefix}_path=${out_path}" >> "${GITHUB_OUTPUT}"
+          }
+
+          download_rom "baserom" "${BASEROM_URL}"
+          download_rom "portrom" "${PORTROM_URL}"
+          if [[ -n "${PORTROM2_URL}" ]]; then
+            download_rom "portrom2" "${PORTROM2_URL}"
+          fi
+
+      - name: Run port.sh
+        env:
+          BASEROM_PATH: ${{ steps.download_roms.outputs.baserom_path }}
+          PORTROM_PATH: ${{ steps.download_roms.outputs.portrom_path }}
+          PORTROM2_PATH: ${{ steps.download_roms.outputs.portrom2_path }}
+        run: |
+          set -euo pipefail
+          args=("${BASEROM_PATH}" "${PORTROM_PATH}")
+          if [[ -n "${PORTROM2_PATH}" ]]; then
+            args+=("${PORTROM2_PATH}")
+          fi
+          sudo ./port.sh "${args[@]}"
+
+      - name: Prepare output artifacts and checksums
+        if: always()
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" out build 2>/dev/null || true
+          mkdir -p artifacts_out
+          if [[ -d out ]]; then
+            find out -maxdepth 3 -type f -name '*.zip' -print0 | while IFS= read -r -d '' f; do
+              mv -v "$f" artifacts_out/
+            done
+          fi
+          if ls artifacts_out/*.zip >/dev/null 2>&1; then
+            (cd artifacts_out && sha256sum *.zip > SHA256SUMS.txt)
+            ls -lh artifacts_out/
+          fi
+          df -h
+
+      - name: Upload built ROM to GoFile
+        if: success() && (inputs.upload_target == 'gofile' || inputs.upload_target == 'both')
+        env:
+          GOFILE_TOKEN: ${{ secrets.GOFILE_TOKEN }}
+          GOFILE_FOLDER_ID: ${{ secrets.GOFILE_FOLDER_ID }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          zips=(artifacts_out/*.zip)
+          if [[ ${#zips[@]} -eq 0 ]]; then
+            echo "No ROM .zip found in artifacts_out/" >&2
+            exit 1
+          fi
+
+          {
+            echo "## Built ROM Downloads (GoFile)"
+            echo ""
+            echo "| File | Size | SHA-256 | Download |"
+            echo "|---|---|---|---|"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          for f in "${zips[@]}"; do
+            fname="$(basename "$f")"
+            fsize="$(du -h "$f" | awk '{print $1}')"
+            fsha="$(sha256sum "$f" | awk '{print $1}')"
+            echo "Uploading ${fname} (${fsize}) to GoFile..."
+
+            curl_args=(-fsSL --retry 3 --retry-delay 5 -X POST "https://upload.gofile.io/uploadfile" -F "file=@${f}")
+            if [[ -n "${GOFILE_TOKEN}" ]]; then
+              curl_args+=(-H "Authorization: Bearer ${GOFILE_TOKEN}" -F "token=${GOFILE_TOKEN}")
+            fi
+            if [[ -n "${GOFILE_FOLDER_ID}" ]]; then
+              curl_args+=(-F "folderId=${GOFILE_FOLDER_ID}")
+            fi
+
+            resp="$(curl "${curl_args[@]}")"
+            download_url="$(python3 -c '
+          import json, sys
+          data = json.loads(sys.argv[1])
+          if data.get("status") != "ok":
+              sys.stderr.write(f"GoFile upload failed: {data}\n")
+              sys.exit(1)
+          print(data["data"]["downloadPage"])
+          ' "${resp}")"
+
+            echo "GoFile link for ${fname}: ${download_url}"
+            echo "| \`${fname}\` | ${fsize} | \`${fsha}\` | [Download](${download_url}) |" >> "${GITHUB_STEP_SUMMARY}"
+          done
+
+      - name: Upload built ROM to Artifacts
+        if: success() && (inputs.upload_target == 'artifacts' || inputs.upload_target == 'both')
+        uses: actions/upload-artifact@v4
+        with:
+          name: shivvos-rom-${{ github.run_number }}
+          path: |
+            artifacts_out/*.zip
+            artifacts_out/SHA256SUMS.txt
+          compression-level: 0
+          retention-days: ${{ inputs.artifact_retention_days }}
+          if-no-files-found: error
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shivvos-build-log-${{ github.run_number }}
+          path: build/port.log
+          retention-days: 7
+          if-no-files-found: ignore

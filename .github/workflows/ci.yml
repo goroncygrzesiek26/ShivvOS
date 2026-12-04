@@ -1,0 +1,29 @@
+name: CI Syntax & Smoke Checks
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Shell syntax checks
+        run: |
+          bash -n port.sh
+          bash -n functions.sh
+          bash -n setup.sh
+          bash -n bin/getSuperSize.sh
+
+      - name: Python bytecode compile checks
+        run: python3 -m py_compile bin/*.py
+
+      - name: CLI --help smoke check
+        run: |
+          chmod +x port.sh
+          ./port.sh --help
