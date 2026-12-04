@@ -83,7 +83,25 @@ jobs:
         run: |
           sudo chmod +x setup.sh port.sh
           sudo ./setup.sh
-          sudo apt-get install -y secilc dos2unix
+          sudo apt-get install -y dos2unix flex bison
+
+      - name: Build latest secilc (Android 17 policycap support)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/SELinuxProject/selinux.git /tmp/selinux-src
+          make -C /tmp/selinux-src/libsepol -j"$(nproc)"
+          sudo make -C /tmp/selinux-src/libsepol PREFIX=/usr/local LIBDIR=/usr/local/lib SHLIBDIR=/usr/local/lib install
+          sudo ldconfig
+          make -C /tmp/selinux-src/secilc -j"$(nproc)" \
+            CFLAGS="-O2 -I/usr/local/include" \
+            LDFLAGS="-L/usr/local/lib -Wl,-rpath,/usr/local/lib" \
+            secilc
+          mkdir -p tools/host
+          cp /tmp/selinux-src/secilc/secilc tools/host/secilc-3.11
+          chmod +x tools/host/secilc-3.11
+          rm -rf /tmp/selinux-src
+          ldd tools/host/secilc-3.11
+          tools/host/secilc-3.11 --version
 
       - name: Apply port_config overrides
         env:
