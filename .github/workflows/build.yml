@@ -3,6 +3,11 @@ name: Build Port ROM
 on:
   workflow_dispatch:
     inputs:
+      branch:
+        description: "Branch/tag/commit to checkout (leave empty for selected workflow branch)"
+        required: false
+        default: ""
+        type: string
       baserom_url:
         description: "Direct download URL for Base ROM (.zip)"
         required: true
@@ -77,6 +82,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.branch || github.ref_name }}
           fetch-depth: 1
 
       - name: Install dependencies

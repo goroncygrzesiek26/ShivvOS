@@ -1054,7 +1054,7 @@ EOF_DEXCHK
 # Automated framework patches & DEX validation (PMS bypass, GraphicsEnvironment ANGLE, DC backlight, DEX header validator & zipalign)
 auto_fix_framework_and_dex() {
     blue "Running automated framework patches and DEX header validator..."
-    python3 - "${work_dir}" << 'EOF_AUTOFIX'
+    python3 -u - "${work_dir}" << 'EOF_AUTOFIX'
 import os, sys, shutil, subprocess, zipfile, struct, re
 
 work_dir = sys.argv[1] if len(sys.argv) > 1 else "."
@@ -1158,12 +1158,16 @@ if os.path.isfile(services_jar):
             if m:
                 code = code[:m.start()] + m.group(1) + f"goto {m.group(3)}" + code[m.end():]
                 print(f"[+] ReconcilePackageUtils canJoinSharedUserId branch bypassed to {m.group(3)}")
-            code = re.sub(r"(:cond_\w+\s+move-object/[^\n]+\s+)new-instance v\d+, Lcom/android/server/pm/ReconcileFailure;\s+invoke-direct \{[^\}]*\}, Lcom/android/server/pm/ReconcileFailure;-><init>\(Lcom/android/server/pm/PackageManagerException;\)V\s+throw v\d+",
-                          r"\1goto :goto_3cf", code)
-            with open(rec_utils, "w", encoding="utf-8") as f: f.write(code)
+                if ":goto_3cf" in code:
+                    code = re.sub(r"(:cond_\w+\s+move-object/[^\n]+\s+)new-instance v\d+, Lcom/android/server/pm/ReconcileFailure;\s+invoke-direct \{[^\}]*\}, Lcom/android/server/pm/ReconcileFailure;-><init>\(Lcom/android/server/pm/PackageManagerException;\)V\s+throw v\d+",
+                                  r"\1goto :goto_3cf", code)
+                with open(rec_utils, "w", encoding="utf-8") as f: f.write(code)
 
         new_dex = os.path.join(tmp_dir, "patched_" + target_dex)
-        run_cmd(["java", "-jar", smali, "a", "-a", "30", smali_out, "-o", new_dex])
+        res = run_cmd(["java", "-jar", smali, "a", "-a", "35", smali_out, "-o", new_dex])
+        if not os.path.isfile(new_dex):
+            print(f"[!] smali did not produce {new_dex}\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
+            raise RuntimeError(f"smali failed to assemble {new_dex}")
         tmp_jar = os.path.join(tmp_dir, "repacked.jar")
         with zipfile.ZipFile(services_jar, "r") as zin, zipfile.ZipFile(tmp_jar, "w") as zout:
             for item in zin.infolist():
@@ -1207,7 +1211,10 @@ def patch_dex_container(target_path, marker_bytes, skip_marker_bytes, tmp_dir, p
         if not patch_fn(smali_out):
             return False
         new_dex = os.path.join(tmp_dir, "patched_" + target_dex)
-        run_cmd(["java", "-jar", smali, "a", "-a", "30", smali_out, "-o", new_dex])
+        res = run_cmd(["java", "-jar", smali, "a", "-a", "35", smali_out, "-o", new_dex])
+        if not os.path.isfile(new_dex):
+            print(f"[!] smali did not produce {new_dex}\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
+            raise RuntimeError(f"smali failed to assemble {new_dex}")
         tmp_zip = os.path.join(tmp_dir, "repacked.zip")
         with zipfile.ZipFile(target_path, "r") as zin, zipfile.ZipFile(tmp_zip, "w") as zout:
             for item in zin.infolist():
@@ -1931,7 +1938,8 @@ with open(p, "r", encoding="utf-8") as f: code = f.read()
 m = re.search(r"(invoke-static\s*\{[^}]*\}, Lcom/android/server/pm/PackageManagerServiceUtils;->canJoinSharedUserId[^;]*;Z\s*move-result v\d+\s*)if-nez (v\d+),\s*(:cond_\w+)", code)
 if m:
     code = code[:m.start()] + m.group(1) + f"goto {m.group(3)}" + code[m.end():]
-    code = re.sub(r"(:cond_\w+\s+move-object/[^\n]+\s+)new-instance v\d+, Lcom/android/server/pm/ReconcileFailure;\s+invoke-direct \{[^\}]*\}, Lcom/android/server/pm/ReconcileFailure;-><init>\(Lcom/android/server/pm/PackageManagerException;\)V\s+throw v\d+", r"\1goto :goto_3cf", code)
+    if ":goto_3cf" in code:
+        code = re.sub(r"(:cond_\w+\s+move-object/[^\n]+\s+)new-instance v\d+, Lcom/android/server/pm/ReconcileFailure;\s+invoke-direct \{[^\}]*\}, Lcom/android/server/pm/ReconcileFailure;-><init>\(Lcom/android/server/pm/PackageManagerException;\)V\s+throw v\d+", r"\1goto :goto_3cf", code)
     with open(p, "w", encoding="utf-8") as f: f.write(code)
     print("→ ReconcilePackageUtils canJoinSharedUserId branch bypassed in " + p)
 EOF_REC
