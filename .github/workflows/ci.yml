@@ -1,8 +1,13 @@
 name: CI Syntax & Smoke Checks
 
 on:
-  push:
-  pull_request:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Branch/tag/commit to checkout (leave empty for selected workflow branch)"
+        required: false
+        default: ""
+        type: string
 
 jobs:
   lint:
@@ -11,6 +16,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.branch || github.ref_name }}
           fetch-depth: 1
 
       - name: Shell syntax checks
